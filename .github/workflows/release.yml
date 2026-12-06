@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build-ios:
-    name: Build native iPad app with QEMU TCI
+    name: Build native iPad app
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -22,26 +22,6 @@ jobs:
 
       - name: Prepare app resources directory
         run: mkdir -p PocketEmulator/Resources
-
-      - name: Cache QEMU iOS TCI runtime distribution
-        id: qemu-runtime-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/qemu-ios-tci-distribution.ipa
-            ${{ runner.temp }}/PocketEmulatorFrameworks
-          key: pocket-qemu-ios-tci-utm-5.0.9-2-${{ runner.os }}
-
-      - name: Download and extract QEMU iOS TCI runtime
-        if: steps.qemu-runtime-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          curl --fail --location --retry 3 \
-            "https://github.com/utmapp/UTM/releases/download/v5.0.9-2/UTM-SE.ipa" \
-            --output "$RUNNER_TEMP/qemu-ios-tci-distribution.ipa"
-          Scripts/collect-qemu-frameworks.sh \
-            "$RUNNER_TEMP/qemu-ios-tci-distribution.ipa" \
-            "$RUNNER_TEMP/PocketEmulatorFrameworks"
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -69,18 +49,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
-
-      - name: Embed QEMU ARM64 framework and dependencies
-        run: |
-          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Pocket Emulator.app"
-          test -d "$APP"
-          mkdir -p "$APP/Frameworks"
-          ditto "$RUNNER_TEMP/PocketEmulatorFrameworks/." "$APP/Frameworks/"
-          QEMU="$APP/Frameworks/qemu-aarch64-softmmu.framework/qemu-aarch64-softmmu"
-          test -x "$QEMU"
-          nm -g "$QEMU" | grep -q '_qemu_init'
-          nm -g "$QEMU" | grep -q '_qemu_main_loop'
-          nm -g "$QEMU" | grep -q '_qemu_cleanup'
 
       - name: Package unsigned IPA
         run: |
