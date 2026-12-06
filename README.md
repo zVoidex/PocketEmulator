@@ -1,37 +1,54 @@
 # Pocket Emulator
 
-Pocket Emulator is a native SwiftUI iPad application running a dedicated Pocket Linux ARM64 virtual machine through the QEMU system emulator.
+Pocket Emulator is an iPad-first project for managing Android application packages and, eventually, running them through two local execution paths.
 
-## Included
+## Current status
 
-- Native iPad SwiftUI interface.
-- QEMU ARM64 TCG interpreter runtime.
-- Pocket Linux graphical desktop: X.Org, Matchbox desktop/window manager/panel, XTerm, XCalc, XClock and Midnight Commander.
-- QEMU virtio GPU and virtio input devices.
-- Local VNC framebuffer viewer embedded in SwiftUI, with touch pointer and text keyboard input.
-- Serial console for boot diagnostics and command-line access.
-- GitHub Actions pipeline for building and boot-testing the guest and packaging the iPad IPA.
+Implemented:
+- Native SwiftUI navigation with Home, Library, Android and Settings sections.
+- Local import and persistent storage for APK, XAPK, APKM and APKS files.
+- Search, delete and export of imported packages.
+- Separate import choices for the planned Translation Layer and Android VM paths.
 
-## Graphics path
+Not implemented yet:
+- The Translation Layer does not execute Android applications.
+- The Android VM does not yet boot an Android guest image or install/run APKs.
+- JIT-less compatibility for Android apps has not been achieved or verified.
+- A .p12 signing certificate is not an Android runtime and does not make APKs executable on iPadOS.
 
-Linux X.Org renders to the QEMU virtio GPU. QEMU exposes the display through a loopback-only VNC server. The SwiftUI app speaks RFB 3.8, requests raw framebuffer updates and renders them as an iPad image. Pointer and keyboard events are sent back to QEMU.
+The app intentionally labels imported packages as stored rather than runnable until an execution backend is implemented and tested.
 
-The guest desktop is lightweight and uses software rendering. It is not a GNOME or KDE workstation. Graphical framebuffer output is not considered verified until the guest image has built, the X session and RFB framebuffer checks pass in CI, and the app has been tested on an iPad.
+## Architecture direction
 
-## Build and release
+### Translation Layer
+A future compatibility/runtime layer intended to run a limited, explicitly supported set of Android games without booting a full Android guest. This requires substantial runtime and API compatibility engineering; APK import alone cannot provide it.
 
-Push to `main` or run the workflow manually. CI builds Pocket Linux, checks the virtio graphics/input kernel options, boots the guest under QEMU, builds the native iOS app, embeds the QEMU TCI runtime and publishes a rolling release after all jobs pass.
+### Android virtual machine
+A future ARM64 Android guest running under the bundled QEMU TCI interpreter. This requires a compatible Android kernel, boot image, system/vendor images, writable userdata storage, graphics/input integration and device-specific performance testing. The existing QEMU bridge is retained as reusable infrastructure; the previous Pocket Linux guest is no longer the product target.
 
-## Limitations
+## Build
 
+The iOS project is generated with XcodeGen:
+
+```sh
+brew install xcodegen
+xcodegen generate
+xcodebuild -project PocketEmulator.xcodeproj -scheme PocketEmulator -sdk iphoneos -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+```
+
+The GitHub Actions workflow builds an unsigned iOS IPA and embeds the QEMU ARM64 TCI runtime. The resulting IPA must be signed through a legitimate iOS app installation workflow before it can be installed on a stock iPad.
+
+## Device target and limitations
+
+- Initial target: iPad, including the 9th-generation A13 device.
 - QEMU TCI is interpreted and slower than JIT or hardware-assisted virtualization.
-- One QEMU VM can be started per app process; restart Pocket Emulator to boot again after stopping.
-- The IPA is unsigned and must be signed using a compatible installation workflow before installing on a stock iPad.
-- The initial desktop is X11/Matchbox with a focused set of applications. More desktop apps and accelerated 3D can be added later.
+- No cloud GPU or paid server is required by the intended local architecture.
+- Actual Android boot performance and app compatibility are not claimed until tested on physical iPad hardware.
+- A signing certificate is for iOS app signing; it is not a substitute for an Android runtime or a JIT entitlement.
 
-## Repository
+## Repository layout
 
-- `PocketEmulator/`: SwiftUI app, QEMU bridge, VNC client and desktop view.
-- `linux/rootfs-overlay/`: Pocket Linux desktop startup and configuration.
-- `linux/desktop.fragment`: Linux virtio display/input kernel options.
-- `.github/workflows/release.yml`: guest and iOS build pipeline.
+- `PocketEmulator/`: SwiftUI app, package library, QEMU bridge and display support.
+- `Scripts/collect-qemu-frameworks.sh`: collects the QEMU TCI framework and linked dependencies.
+- `.github/workflows/release.yml`: builds and publishes an unsigned iOS IPA.
+- `linux/`: legacy Pocket Linux guest files retained temporarily for reference; they are not part of the new app flow.
