@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var showingAddApp = false
     @State private var showingAddSource = false
     @State private var showingPackageImporter = false
+    @State private var shouldPresentPackageImporter = false
     @State private var showingCertificateImporter = false
     @State private var showingCertificatePassword = false
     @State private var selectedInstallMode: APKInstallMode = .android
@@ -73,7 +74,11 @@ struct ContentView: View {
             .background(Color.black.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .preferredColorScheme(.dark)
-            .sheet(isPresented: $showingAddApp) { addAppSheet.presentationDetents([.medium]) }
+            .sheet(isPresented: $showingAddApp, onDismiss: {
+                guard shouldPresentPackageImporter else { return }
+                shouldPresentPackageImporter = false
+                showingPackageImporter = true
+            }) { addAppSheet.presentationDetents([.medium]) }
             .sheet(isPresented: $showingAddSource) { addSourceSheet.presentationDetents([.medium]) }
             .sheet(isPresented: $showingCertificatePassword) { certificatePasswordSheet.presentationDetents([.medium]) }
             .fileImporter(
@@ -535,8 +540,8 @@ struct ContentView: View {
     private func modeCard(title: String, subtitle: String, icon: String, tint: Color, mode: APKInstallMode) -> some View {
         Button {
             selectedInstallMode = mode
+            shouldPresentPackageImporter = true
             showingAddApp = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showingPackageImporter = true }
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(tint)
@@ -623,6 +628,10 @@ struct ContentView: View {
     private func handlePackageImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
+            guard !urls.isEmpty else {
+                library.report("No file was selected. Choose an APK, XAPK, APKM or APKS file and tap Open.")
+                return
+            }
             library.importFiles(urls, mode: selectedInstallMode)
         case .failure(let error):
             library.report(error.localizedDescription)
@@ -767,17 +776,44 @@ final class APKLibraryStore: ObservableObject {
                     throw LibraryError.unsupportedFile(source.lastPathComponent)
                 }
 
-                let digest = try Self.sha256(of: source)
-                if apps.contains(where: { $0.sha256 == digest }) {
-                    duplicates += 1
-                    continue
-                }
-
                 let id = UUID()
                 let safeName = source.lastPathComponent.replacingOccurrences(of: "/", with: "_")
                 let storedName = "\(id.uuidString)-\(safeName)"
                 let destination = folderURL.appendingPathComponent(storedName)
-                try fileManager.copyItem(at: source, to: destination)
+
+                // Files/iCloud providers require coordinated reads while the security-scoped
+                // URL is open. Copy first, then hash the app-owned copy (not the provider URL).
+                var coordinationError: NSError?
+                var copyError: Error?
+                let coordinator = NSFileCoordinator(filePresenter: nil)
+                coordinator.coordinate(readingItemAt: source, options: [], error: &coordinationError) { readableURL in
+                    do {
+                        try fileManager.copyItem(at: readableURL, to: destination)
+                    } catch {
+                        copyError = error
+                    }
+                }
+                if let copyError {
+                    throw copyError
+                }
+                if let coordinationError {
+                    try? fileManager.removeItem(at: destination)
+                    throw coordinationError
+                }
+
+                let digest: String
+                do {
+                    digest = try Self.sha256(of: destination)
+                } catch {
+                    try? fileManager.removeItem(at: destination)
+                    throw error
+                }
+                if apps.contains(where: { $0.sha256 == digest }) {
+                    try? fileManager.removeItem(at: destination)
+                    duplicates += 1
+                    continue
+                }
+
                 let values = try destination.resourceValues(forKeys: [.fileSizeKey])
                 let app = APKApp(
                     id: id,
