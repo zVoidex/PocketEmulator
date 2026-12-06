@@ -191,12 +191,19 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
             if filteredApps.isEmpty {
-                ContentUnavailableView(
-                    searchText.isEmpty ? "Your library is empty" : "No matching apps",
-                    systemImage: searchText.isEmpty ? "square.stack.3d.up" : "magnifyingglass",
-                    description: Text(searchText.isEmpty ? "Import an APK, XAPK, APKM or APKS package to get started." : "Try a different search.")
-                )
-                .padding(.top, 30)
+                VStack(spacing: 10) {
+                    Image(systemName: searchText.isEmpty ? "square.stack.3d.up" : "magnifyingglass")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.secondary)
+                    Text(searchText.isEmpty ? "Your library is empty" : "No matching apps")
+                        .font(.headline)
+                    Text(searchText.isEmpty ? "Import an APK, XAPK, APKM or APKS package to get started." : "Try a different search.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 42)
             } else {
                 ForEach(filteredApps) { app in appRow(app) }
             }
@@ -318,7 +325,7 @@ struct ContentView: View {
                 Button(role: .destructive) { library.remove(app) } label: {
                     Label("Delete", systemImage: "trash")
                 }
-                Button { library.share(app) } label: {
+                ShareLink(item: library.fileURL(for: app)) {
                     Label("Export package", systemImage: "square.and.arrow.up")
                 }
             } label: {
@@ -445,9 +452,8 @@ final class APKLibraryStore: ObservableObject {
         do { try save() } catch { report(error.localizedDescription) }
     }
 
-    func share(_ app: APKApp) {
-        // Export is exposed in the menu; sharing is presented by a later native share-sheet integration.
-        report("Package export is not connected yet.")
+    func fileURL(for app: APKApp) -> URL {
+        folderURL.appendingPathComponent(app.storedFilename)
     }
 
     func report(_ message: String) {
