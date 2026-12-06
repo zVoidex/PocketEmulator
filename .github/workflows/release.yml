@@ -91,5 +91,5 @@ jobs:
             dist/PocketEmulator.ipa \
             --target "$GITHUB_SHA" \
             --title "Pocket Emulator — Latest" \
-            --notes "Latest successful main build. Unsigned SwiftUI iPad IPA with the QEMU ARM64 TCI runtime. Android guest boot and APK execution are still under development."
+            --notes "Latest successful main build. Unsigned SwiftUI iPad IPA. Android guest boot and APK execution are still under development."
           gh release view "$TAG" --json url,assets
