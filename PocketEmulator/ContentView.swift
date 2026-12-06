@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import Security
 import CryptoKit
+import UIKit
 
 struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
@@ -632,6 +633,12 @@ struct ContentView: View {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
+            guard url.pathExtension.lowercased() == "p12" else {
+                alertTitle = "Unsupported certificate file"
+                alertMessage = "Choose a .p12 PKCS#12 signing identity."
+                showingAlert = true
+                return
+            }
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             do {
@@ -761,7 +768,7 @@ final class APKLibraryStore: ObservableObject {
                 }
 
                 let digest = try Self.sha256(of: source)
-                if apps.contains(where: { $0.sha256 == digest && $0.sha256 != nil }) {
+                if apps.contains(where: { $0.sha256 == digest }) {
                     duplicates += 1
                     continue
                 }
@@ -813,6 +820,14 @@ final class APKLibraryStore: ObservableObject {
         guard let data = try? Data(contentsOf: indexURL),
               let decoded = try? JSONDecoder().decode([APKApp].self, from: data) else { return }
         apps = decoded.filter { fileManager.fileExists(atPath: folderURL.appendingPathComponent($0.storedFilename).path) }
+        var migrated = false
+        for index in apps.indices where apps[index].sha256 == nil {
+            if let digest = try? Self.sha256(of: fileURL(for: apps[index])) {
+                apps[index].sha256 = digest
+                migrated = true
+            }
+        }
+        if migrated { try? save() }
     }
 
     private func save() throws {
