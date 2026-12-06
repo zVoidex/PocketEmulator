@@ -907,9 +907,14 @@ final class SigningIdentityStore: ObservableObject {
         guard status == errSecSuccess,
               let items = imported as? [[String: Any]],
               let first = items.first,
-              let identity = first[kSecImportItemIdentity as String] as? SecIdentity else {
+              let identityObject = first[kSecImportItemIdentity as String] else {
             throw CertificateError.invalidOrWrongPassword(status)
         }
+        let identityReference = identityObject as! CFTypeRef
+        guard CFGetTypeID(identityReference) == SecIdentityGetTypeID() else {
+            throw CertificateError.invalidOrWrongPassword(errSecDecode)
+        }
+        let identity = unsafeBitCast(identityReference, to: SecIdentity.self)
 
         var certificate: SecCertificate?
         guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
