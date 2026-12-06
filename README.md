@@ -36,7 +36,7 @@ xcodegen generate
 xcodebuild -project PocketEmulator.xcodeproj -scheme PocketEmulator -sdk iphoneos -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
-The GitHub Actions workflow builds an unsigned iOS IPA and embeds the QEMU ARM64 TCI runtime. The resulting IPA must be signed through a legitimate iOS app installation workflow before it can be installed on a stock iPad.
+The GitHub Actions workflow builds an unsigned iOS IPA. The QEMU bridge is retained in source, but no Android guest image or execution backend is bundled yet. The resulting IPA must be signed through a legitimate iOS app installation workflow before it can be installed on a stock iPad.
 
 ## Device target and limitations
 
