@@ -51,4 +51,4 @@ The GitHub Actions workflow builds an unsigned iOS IPA and embeds the QEMU ARM64
 - `PocketEmulator/`: SwiftUI app, package library, QEMU bridge and display support.
 - `Scripts/collect-qemu-frameworks.sh`: collects the QEMU TCI framework and linked dependencies.
 - `.github/workflows/release.yml`: builds and publishes an unsigned iOS IPA.
-- `linux/`: legacy Pocket Linux guest files retained temporarily for reference; they are not part of the new app flow.
+- Legacy Pocket Linux guest boot UI and build pipeline have been retired. The remaining QEMU bridge is retained as reusable infrastructure for the Android VM backend.
