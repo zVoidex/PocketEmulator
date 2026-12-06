@@ -923,12 +923,17 @@ final class SigningIdentityStore: ObservableObject {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
-
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let saveStatus = SecItemAdd(add as CFDictionary, nil)
+        let updateAttributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        var saveStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
+        if saveStatus == errSecItemNotFound {
+            var add = query
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            saveStatus = SecItemAdd(add as CFDictionary, nil)
+        }
         guard saveStatus == errSecSuccess else {
             throw CertificateError.keychainFailure(saveStatus)
         }
