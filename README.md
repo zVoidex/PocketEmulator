@@ -14,6 +14,17 @@ Pocket Emulator is an iPad-first Android package library and an in-progress loca
 - iPad multitasking configuration with multiple-window support.
 - PKCS#12 (.p12) signing identity validation and Keychain storage. The certificate password is used for validation and is not persisted.
 
+## Android runtime integration status
+
+The repository pins the Husk Android runtime source as a Git submodule at
+Vendor/Husk/source (GPL-2.0-or-later). CI checks that the pinned source,
+QEMU runner, Android guest manager, host/guest bridge and translation-layer
+sources are present. This is an integration baseline, not a claim that those
+components are already linked into the Pocket Emulator app.
+
+See [Android runtime integration](docs/ANDROID_RUNTIME_INTEGRATION.md) for the
+architecture, technical constraints, benchmark criteria and release gates.
+
 ## Important execution status
 
 **Android application execution is not implemented yet.** The Run button reports that the execution backend is not connected. Importing and saving an APK does not make it executable on iPadOS.
@@ -48,7 +59,7 @@ xcodegen generate
 xcodebuild -project PocketEmulator.xcodeproj -scheme PocketEmulator -sdk iphoneos -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
-GitHub Actions builds an unsigned iOS IPA. It must be signed through a legitimate iOS app installation workflow before installation on a stock iPad.
+GitHub Actions currently builds an unsigned iOS IPA as a short-lived CI artifact only. It does not publish GitHub Releases. A release will be created only after the Android runtime passes the documented physical-device acceptance tests. An unsigned IPA must be signed through a legitimate iOS app installation workflow before installation on a stock iPad.
 
 ## Repository layout
 
