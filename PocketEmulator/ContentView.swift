@@ -1,282 +1,530 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Security
+import CryptoKit
 
 struct ContentView: View {
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var library = APKLibraryStore()
-    @State private var selectedTab: AppTab = .home
-    @State private var showingAddSheet = false
-    @State private var showingImporter = false
-    @State private var selectedInstallMode: APKInstallMode = .android
+    @StateObject private var certificates = SigningIdentityStore()
+
+    @AppStorage("allowMultipleWindows") private var allowMultipleWindows = true
+
+    @State private var selectedTab: AppTab = .apps
     @State private var searchText = ""
+    @State private var searchVisible = false
+    @State private var showingAddApp = false
+    @State private var showingAddSource = false
+    @State private var showingPackageImporter = false
+    @State private var showingCertificateImporter = false
+    @State private var showingCertificatePassword = false
+    @State private var selectedInstallMode: APKInstallMode = .android
+    @State private var pendingCertificateData: Data?
+    @State private var certificatePassword = ""
+    @State private var newSourceName = ""
+    @State private var newSourceURL = ""
+    @State private var helpPresented = false
+    @State private var alertTitle = ""
+    @State private var alertMessage = ""
+    @State private var showingAlert = false
+    @State private var sortByName = false
 
     private var filteredApps: [APKApp] {
-        guard !searchText.isEmpty else { return library.apps }
-        return library.apps.filter {
-            $0.name.localizedCaseInsensitiveContains(searchText) ||
-            $0.originalFilename.localizedCaseInsensitiveContains(searchText)
+        var result = library.apps
+        if !searchText.isEmpty {
+            result = result.filter {
+                $0.name.localizedCaseInsensitiveContains(searchText) ||
+                $0.originalFilename.localizedCaseInsensitiveContains(searchText)
+            }
         }
+        return sortByName
+            ? result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            : result.sorted { $0.importedAt > $1.importedAt }
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                topNavigation
-                HStack(spacing: 12) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("Search your apps…", text: $searchText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if !searchText.isEmpty {
-                        Button { searchText = "" } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }
-                    }
+                header
+                if searchVisible {
+                    searchBar
+                        .padding(.horizontal, 20)
+                        .padding(.top, 12)
                 }
-                .padding(.horizontal, 15)
-                .frame(height: 48)
-                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 15))
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         switch selectedTab {
-                        case .home:
-                            homeContent
-                        case .library:
-                            libraryContent
-                        case .android:
-                            androidContent
+                        case .sources:
+                            sourcesContent
+                        case .apps:
+                            appsContent
                         case .settings:
                             settingsContent
                         }
                     }
-                    .padding(20)
-                    .frame(maxWidth: 820)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 18)
+                    .padding(.bottom, 36)
+                    .frame(maxWidth: 1040)
                     .frame(maxWidth: .infinity)
                 }
             }
-            .background(Color(uiColor: .systemBackground))
+            .background(Color.black.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .preferredColorScheme(.dark)
-            .sheet(isPresented: $showingAddSheet) {
-                addAppSheet
-                    .presentationDetents([.medium])
-                    .presentationDragIndicator(.visible)
-            }
+            .sheet(isPresented: $showingAddApp) { addAppSheet.presentationDetents([.medium]) }
+            .sheet(isPresented: $showingAddSource) { addSourceSheet.presentationDetents([.medium]) }
+            .sheet(isPresented: $showingCertificatePassword) { certificatePasswordSheet.presentationDetents([.medium]) }
             .fileImporter(
-                isPresented: $showingImporter,
+                isPresented: $showingPackageImporter,
                 allowedContentTypes: [.item],
                 allowsMultipleSelection: true,
-                onCompletion: handleImport
+                onCompletion: handlePackageImport
             )
+            .fileImporter(
+                isPresented: $showingCertificateImporter,
+                allowedContentTypes: [UTType(filenameExtension: "p12") ?? .data],
+                allowsMultipleSelection: false,
+                onCompletion: handleCertificateSelection
+            )
+            .alert(alertTitle, isPresented: $showingAlert) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(alertMessage)
+            }
             .alert("Import issue", isPresented: $library.showingError) {
                 Button("OK", role: .cancel) { }
             } message: {
                 Text(library.errorMessage)
             }
+            .alert("Help", isPresented: $helpPresented) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text("Pocket Emulator keeps imported Android packages on this iPad so you do not need to download or import them again. Package execution is not yet available. A .p12 signing identity is for app signing; it does not itself enable JIT.")
+            }
         }
     }
 
-    private var topNavigation: some View {
-        HStack(spacing: 4) {
-            ForEach(AppTab.allCases) { tab in
-                Button {
-                    selectedTab = tab
-                    searchText = ""
-                } label: {
-                    Text(tab.title)
-                        .font(.system(size: 14, weight: selectedTab == tab ? .semibold : .medium))
-                        .foregroundStyle(selectedTab == tab ? Color.white : Color.secondary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background {
-                            if selectedTab == tab {
-                                Capsule().fill(Color.indigo.opacity(0.32))
+    private var header: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 0) {
+                headerButton("plus") {
+                    if selectedTab == .sources { showingAddSource = true }
+                    else { showingAddApp = true }
+                }
+                headerDivider
+                headerButton("questionmark") { helpPresented = true }
+            }
+            .padding(5)
+            .background(Color(white: 0.13), in: Capsule())
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 2) {
+                ForEach(AppTab.allCases) { tab in
+                    Button {
+                        selectedTab = tab
+                        searchText = ""
+                        searchVisible = false
+                    } label: {
+                        Text(tab.title)
+                            .font(.system(size: 15, weight: selectedTab == tab ? .semibold : .medium))
+                            .foregroundStyle(selectedTab == tab ? Color.blue : Color.white.opacity(0.88))
+                            .padding(.horizontal, 17)
+                            .padding(.vertical, 11)
+                            .background {
+                                if selectedTab == tab {
+                                    Capsule().fill(Color.black.opacity(0.75))
+                                }
                             }
-                        }
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(5)
+            .background(Color(white: 0.13), in: Capsule())
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 0) {
+                headerButton("link") {
+                    if selectedTab == .sources { showingAddSource = true }
+                    else {
+                        selectedTab = .sources
+                        showingAddSource = true
+                    }
+                }
+                headerDivider
+                Menu {
+                    Button("Recently added") { sortByName = false }
+                    Button("Name") { sortByName = true }
+                } label: {
+                    Image(systemName: "list.bullet.circle")
+                        .font(.system(size: 18, weight: .medium))
+                        .frame(width: 43, height: 43)
+                        .contentShape(Rectangle())
+                }
+                .tint(.white)
+                .accessibilityLabel("Sort apps")
+            }
+            .padding(5)
+            .background(Color(white: 0.13), in: Capsule())
+
+            headerButton("magnifyingglass") {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    searchVisible.toggle()
+                    if !searchVisible { searchText = "" }
+                }
+            }
+            .padding(5)
+            .background(Color(white: 0.13), in: Circle())
         }
-        .padding(5)
-        .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-        .padding(.top, 12)
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+        .frame(minHeight: 58)
     }
 
-    private var homeContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Pocket Emulator")
-                        .font(.system(size: 27, weight: .bold, design: .rounded))
-                    Text("Your local Android app library")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button { showingAddSheet = true } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 46, height: 46)
-                        .background(Color(uiColor: .secondarySystemBackground), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add APK")
-            }
+    private var headerDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.12))
+            .frame(width: 1, height: 24)
+    }
 
-            if library.apps.isEmpty {
-                VStack(alignment: .leading, spacing: 14) {
-                    Image(systemName: "gamecontroller.fill")
-                        .font(.system(size: 30))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 62, height: 62)
-                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
-                    Text("Add your first app")
-                        .font(.title2.bold())
-                    Text("Import an APK or Android app bundle from Files. Imported packages are stored locally on this iPad.")
+    private func headerButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 19, weight: .medium))
+                .frame(width: 43, height: 43)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(selectedTab == .apps ? "Search apps…" : "Search sources…", text: $searchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 13))
+    }
+
+    private var appsContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("My Apps")
+                .font(.system(size: 34, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+
+            if filteredApps.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "square.stack.3d.up")
+                        .font(.system(size: 34))
+                        .foregroundStyle(.white.opacity(0.55))
+                    Text(searchText.isEmpty ? "No apps yet" : "No matching apps")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text(searchText.isEmpty
+                         ? "Tap + to import an APK, XAPK, APKM or APKS package. It will be saved locally."
+                         : "Try another search.")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Button { showingAddSheet = true } label: {
-                        Label("Choose APK or bundle", systemImage: "plus")
+                        .foregroundStyle(.white.opacity(0.55))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                    Button { showingAddApp = true } label: {
+                        Label("Import app", systemImage: "plus")
                             .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.indigo)
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemBackground).opacity(0.65), in: RoundedRectangle(cornerRadius: 24))
-            } else {
-                HStack {
-                    Text("Recently added").font(.headline)
-                    Spacer()
-                    Button("View library") { selectedTab = .library }
-                        .font(.subheadline.weight(.semibold))
-                }
-                ForEach(library.apps.prefix(4)) { app in
-                    appRow(app)
-                }
-            }
-
-            HStack(spacing: 12) {
-                Image(systemName: "info.circle.fill")
-                    .foregroundStyle(.cyan)
-                Text("APK import and local library are available. Android execution and the direct translation layer are still under development.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
-        }
-    }
-
-    private var libraryContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Library").font(.system(size: 27, weight: .bold, design: .rounded))
-                    Text("\(library.apps.count) imported package\(library.apps.count == 1 ? "" : "s")")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button { showingAddSheet = true } label: {
-                    Image(systemName: "plus").font(.headline).frame(width: 44, height: 44)
-                        .background(Color(uiColor: .secondarySystemBackground), in: Circle())
-                }
-                .buttonStyle(.plain)
-            }
-            if filteredApps.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: searchText.isEmpty ? "square.stack.3d.up" : "magnifyingglass")
-                        .font(.system(size: 32))
-                        .foregroundStyle(.secondary)
-                    Text(searchText.isEmpty ? "Your library is empty" : "No matching apps")
-                        .font(.headline)
-                    Text(searchText.isEmpty ? "Import an APK, XAPK, APKM or APKS package to get started." : "Try a different search.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                    .tint(Color(red: 0.30, green: 0.43, blue: 0.86))
+                    .padding(.top, 4)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 42)
+                .padding(.vertical, 64)
             } else {
-                ForEach(filteredApps) { app in appRow(app) }
+                VStack(spacing: 10) {
+                    ForEach(filteredApps) { app in appRow(app) }
+                }
+
+                Text("\(filteredApps.count) App\(filteredApps.count == 1 ? "" : "s") in total")
+                    .font(.system(size: 17))
+                    .foregroundStyle(.white.opacity(0.52))
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 8)
             }
         }
     }
 
-    private var androidContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Android").font(.system(size: 27, weight: .bold, design: .rounded))
-            HStack(spacing: 14) {
-                Image(systemName: "cpu").font(.system(size: 26)).foregroundStyle(.cyan)
-                    .frame(width: 56, height: 56)
-                    .background(Color.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Android virtual machine").font(.headline)
-                    Text("ARM64 · QEMU · Local execution").font(.caption).foregroundStyle(.secondary)
+    private func appRow(_ app: APKApp) -> some View {
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 15)
+                    .fill(LinearGradient(
+                        colors: [Color(red: 0.26, green: 0.47, blue: 1), Color(red: 0.12, green: 0.30, blue: 0.91)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
+                Image(systemName: "app.fill")
+                    .font(.system(size: 27, weight: .medium))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 62, height: 62)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(app.name)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text("\(app.fileExtension.uppercased()) · \(app.formattedSize)")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.64))
+                    .lineLimit(1)
+                Text("Saved on this iPad")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.46))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            Button {
+                alertTitle = "Runtime not connected"
+                alertMessage = "This package is saved locally, but Pocket Emulator does not yet contain a working Android execution backend. Importing an APK does not make iPadOS able to run it."
+                showingAlert = true
+            } label: {
+                Text("Run")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 10)
+                    .background(Color(red: 0.43, green: 0.55, blue: 0.94), in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                ShareLink(item: library.fileURL(for: app)) {
+                    Label("Export package", systemImage: "square.and.arrow.up")
                 }
+                Button(role: .destructive) { library.remove(app) } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 24, height: 40)
+            }
+        }
+        .padding(16)
+        .background(Color(red: 0.22, green: 0.29, blue: 0.49), in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private var sourcesContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("Sources")
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
                 Spacer()
-                Text("IN DEVELOPMENT")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.orange)
+                Button { showingAddSource = true } label: {
+                    Label("Add source", systemImage: "plus")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
             }
-            .padding(16)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
 
-            Text("The Android guest image, boot configuration and persistent data disk have not yet been integrated. This screen will become the Android boot and device-management panel when those components are ready.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button { showingAddSheet = true } label: {
-                Label("Import an Android package", systemImage: "plus")
-                    .frame(maxWidth: .infinity).padding(.vertical, 13)
+            if library.filteredSources(searchText).isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "link")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.white.opacity(0.55))
+                    Text("No sources added")
+                        .font(.title3.weight(.semibold))
+                    Text("Save repository URLs here for quick access. Package-feed browsing and installation are not connected yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 450)
+                    Button { showingAddSource = true } label: {
+                        Label("Add source URL", systemImage: "plus")
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 11)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.30, green: 0.43, blue: 0.86))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 55)
+            } else {
+                ForEach(library.filteredSources(searchText)) { source in
+                    HStack(spacing: 12) {
+                        Image(systemName: "shippingbox")
+                            .font(.system(size: 20))
+                            .frame(width: 46, height: 46)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 13))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(source.name).font(.headline)
+                            Text(source.url).font(.caption).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                        }
+                        Spacer()
+                        Menu {
+                            Button {
+                                if let url = URL(string: source.url) { UIApplication.shared.open(url) }
+                            } label: { Label("Open URL", systemImage: "safari") }
+                            Button(role: .destructive) { library.removeSource(source) } label: {
+                                Label("Remove source", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis").padding(10)
+                        }
+                    }
+                    .padding(12)
+                    .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 17))
+                }
             }
-            .buttonStyle(.borderedProminent).tint(.indigo)
         }
     }
 
     private var settingsContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Settings").font(.system(size: 27, weight: .bold, design: .rounded))
-            settingsRow("Storage location", value: "On this iPad", icon: "internaldrive")
-            settingsRow("Imported packages", value: "\(library.apps.count)", icon: "square.stack.3d.up")
-            settingsRow("Execution mode", value: "Not yet available", icon: "cpu")
-            settingsRow("JIT", value: "Not required for importing", icon: "bolt")
-            Text("A signing certificate (.p12) is not an Android runtime. It may be relevant to signing an iOS app for installation, but it cannot make arbitrary Android APKs execute on iPadOS or enable JIT by itself.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .padding(14)
-                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Settings")
+                .font(.system(size: 34, weight: .bold, design: .rounded))
+
+            settingsSection("APP BEHAVIOUR") {
+                Toggle(isOn: $allowMultipleWindows) {
+                    Label("Allow multiple windows", systemImage: "rectangle.on.rectangle")
+                        .font(.headline)
+                }
+                .tint(.blue)
+
+                Text("Pocket Emulator supports iPad multitasking and multiple windows. Split View and Slide Over placement are controlled by iPadOS.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    guard allowMultipleWindows else { return }
+                    openWindow(id: "main")
+                } label: {
+                    Label("Open another window", systemImage: "plus.rectangle.on.rectangle")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .disabled(!allowMultipleWindows)
+                .padding(.top, 4)
+            }
+
+            settingsSection("LOCAL STORAGE") {
+                Label("Automatic package saving", systemImage: "externaldrive")
+                    .font(.headline)
+                Text("Enabled · Imported APKs and bundles are copied into this app's private storage and the library index is saved automatically. You do not need to download or import the same package again after closing the app.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("Saved packages")
+                    Spacer()
+                    Text("\(library.apps.count)")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.subheadline)
+            }
+
+            settingsSection("SIGNING IDENTITY") {
+                HStack(spacing: 10) {
+                    Image(systemName: certificates.hasIdentity ? "checkmark.seal.fill" : "doc.badge.plus")
+                        .font(.title2)
+                        .foregroundStyle(certificates.hasIdentity ? .green : .secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(certificates.hasIdentity ? "Certificate imported" : "No .p12 certificate")
+                            .font(.headline)
+                        Text(certificates.identitySummary ?? "Import a PKCS#12 signing identity.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+
+                Button {
+                    showingCertificateImporter = true
+                } label: {
+                    Label(certificates.hasIdentity ? "Replace .p12 certificate" : "Import .p12 certificate", systemImage: "square.and.arrow.down")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.blue)
+
+                if certificates.hasIdentity {
+                    Button(role: .destructive) {
+                        certificates.removeIdentity()
+                    } label: {
+                        Label("Remove signing identity", systemImage: "trash")
+                    }
+                }
+
+                Text("The .p12 file is validated and stored in the iOS Keychain. Its password is used only for validation and is not saved. A signing certificate is not a JIT entitlement and cannot enable JIT by itself.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            settingsSection("JIT & EXECUTION") {
+                HStack {
+                    Label("JIT status", systemImage: "bolt.fill")
+                    Spacer()
+                    Text("Not activated")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                }
+                Text("JIT activation requires a compatible external developer workflow or helper and the appropriate device authorization. Certificate import alone does not activate it. Android app execution is still under development.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            settingsSection("ABOUT") {
+                settingsRow("App version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0", icon: "info.circle")
+                settingsRow("Platform", value: "iPadOS", icon: "ipad")
+                settingsRow("Package formats", value: "APK · XAPK · APKM · APKS", icon: "doc.zipper")
+            }
         }
+    }
+
+    private func settingsSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text(title)
+                .font(.system(size: 11, weight: .bold))
+                .tracking(1.2)
+                .foregroundStyle(.white.opacity(0.48))
+            VStack(alignment: .leading, spacing: 13, content: content)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 18))
+        }
+    }
+
+    private func settingsRow(_ title: String, value: String, icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 24)
+            Text(title)
+            Spacer()
+            Text(value).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
     }
 
     private var addAppSheet: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Add to Pocket Emulator").font(.title2.bold())
-            Text("Choose how you want the package to be used.")
+            Text("Import an app").font(.title2.bold())
+            Text("Choose where this package is intended to be used. It will be saved locally either way.")
                 .font(.subheadline).foregroundStyle(.secondary)
-            modeCard(
-                title: "Translation Layer",
-                subtitle: "Intended to run supported games directly on iPadOS without booting Android.",
-                icon: "bolt.fill",
-                tint: .cyan,
-                mode: .translation
-            )
-            modeCard(
-                title: "Android",
-                subtitle: "Store the package for installation inside the Android virtual machine.",
-                icon: "device.phone",
-                tint: .blue,
-                mode: .android
-            )
-            Button("Cancel") { showingAddSheet = false }
+            modeCard(title: "Translation Layer", subtitle: "For a future direct compatibility runtime.", icon: "bolt.fill", tint: .cyan, mode: .translation)
+            modeCard(title: "Android", subtitle: "For the planned Android virtual machine.", icon: "device.phone", tint: .blue, mode: .android)
+            Button("Cancel") { showingAddApp = false }
                 .frame(maxWidth: .infinity).padding(.top, 4)
         }
         .padding(22)
@@ -286,13 +534,13 @@ struct ContentView: View {
     private func modeCard(title: String, subtitle: String, icon: String, tint: Color, mode: APKInstallMode) -> some View {
         Button {
             selectedInstallMode = mode
-            showingAddSheet = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showingImporter = true }
+            showingAddApp = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showingPackageImporter = true }
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(tint)
-                    .frame(width: 48, height: 48)
-                    .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
+                    .frame(width: 46, height: 46)
+                    .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.headline).foregroundStyle(.primary)
                     Text(subtitle).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
@@ -300,56 +548,78 @@ struct ContentView: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
             }
-            .padding(14)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 17))
+            .padding(13)
+            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)
     }
 
-    private func appRow(_ app: APKApp) -> some View {
-        HStack(spacing: 13) {
-            Image(systemName: "app.fill")
-                .font(.system(size: 22))
-                .foregroundStyle(.indigo)
-                .frame(width: 52, height: 52)
-                .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 15))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(app.name).font(.headline).lineLimit(1)
-                Text("\(app.fileExtension.uppercased()) · \(app.formattedSize) · \(app.mode.title)")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Text("Imported · execution not available yet")
-                    .font(.caption2).foregroundStyle(.orange)
-            }
-            Spacer(minLength: 4)
-            Menu {
-                Button(role: .destructive) { library.remove(app) } label: {
-                    Label("Delete", systemImage: "trash")
+    private var addSourceSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Add source").font(.title2.bold())
+            TextField("Source name", text: $newSourceName)
+                .textFieldStyle(.roundedBorder)
+            TextField("https://example.com/repository.json", text: $newSourceURL)
+                .textFieldStyle(.roundedBorder)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Save source") {
+                do {
+                    try library.addSource(name: newSourceName, url: newSourceURL)
+                    newSourceName = ""
+                    newSourceURL = ""
+                    showingAddSource = false
+                } catch {
+                    alertTitle = "Invalid source"
+                    alertMessage = error.localizedDescription
+                    showingAlert = true
                 }
-                ShareLink(item: library.fileURL(for: app)) {
-                    Label("Export package", systemImage: "square.and.arrow.up")
-                }
-            } label: {
-                Image(systemName: "ellipsis").font(.headline).foregroundStyle(.secondary)
-                    .frame(width: 36, height: 40)
-                    .contentShape(Rectangle())
             }
+            .buttonStyle(.borderedProminent)
+            .disabled(newSourceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newSourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel") { showingAddSource = false }
+                .frame(maxWidth: .infinity)
         }
-        .padding(12)
-        .background(Color(uiColor: .secondarySystemBackground).opacity(0.7), in: RoundedRectangle(cornerRadius: 18))
+        .padding(22)
     }
 
-    private func settingsRow(_ title: String, value: String, icon: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 26)
-            Text(title)
-            Spacer()
-            Text(value).font(.subheadline).foregroundStyle(.secondary)
+    private var certificatePasswordSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Unlock signing certificate").font(.title2.bold())
+            Text("Enter the password for this .p12 file. It will not be stored.")
+                .font(.subheadline).foregroundStyle(.secondary)
+            SecureField("Certificate password", text: $certificatePassword)
+                .textFieldStyle(.roundedBorder)
+            Button("Import certificate") {
+                guard let data = pendingCertificateData else { return }
+                do {
+                    try certificates.importIdentity(data: data, password: certificatePassword)
+                    pendingCertificateData = nil
+                    certificatePassword = ""
+                    showingCertificatePassword = false
+                    alertTitle = "Certificate imported"
+                    alertMessage = "The signing identity was validated and saved in the iOS Keychain. It does not activate JIT."
+                    showingAlert = true
+                } catch {
+                    alertTitle = "Certificate import failed"
+                    alertMessage = error.localizedDescription
+                    showingAlert = true
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(pendingCertificateData == nil)
+            Button("Cancel", role: .cancel) {
+                pendingCertificateData = nil
+                certificatePassword = ""
+                showingCertificatePassword = false
+            }
+            .frame(maxWidth: .infinity)
         }
-        .padding(15)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .padding(22)
     }
 
-    private func handleImport(_ result: Result<[URL], Error>) {
+    private func handlePackageImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
             library.importFiles(urls, mode: selectedInstallMode)
@@ -357,10 +627,32 @@ struct ContentView: View {
             library.report(error.localizedDescription)
         }
     }
+
+    private func handleCertificateSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            do {
+                pendingCertificateData = try Data(contentsOf: url)
+                certificatePassword = ""
+                showingCertificatePassword = true
+            } catch {
+                alertTitle = "Could not read certificate"
+                alertMessage = error.localizedDescription
+                showingAlert = true
+            }
+        case .failure(let error):
+            alertTitle = "Certificate selection failed"
+            alertMessage = error.localizedDescription
+            showingAlert = true
+        }
+    }
 }
 
 private enum AppTab: String, CaseIterable, Identifiable {
-    case home, library, android, settings
+    case sources, apps, settings
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
 }
@@ -385,23 +677,35 @@ struct APKApp: Identifiable, Codable {
     var byteCount: Int64
     var mode: APKInstallMode
     var importedAt: Date
+    var sha256: String?
 
     var formattedSize: String {
         ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
     }
 }
 
+struct PackageSource: Identifiable, Codable {
+    var id: UUID
+    var name: String
+    var url: String
+}
+
 @MainActor
 final class APKLibraryStore: ObservableObject {
     @Published private(set) var apps: [APKApp] = []
+    @Published private(set) var sources: [PackageSource] = []
     @Published var showingError = false
     @Published var errorMessage = ""
 
     private let fileManager = FileManager.default
     private let folderName = "ImportedPackages"
     private let indexName = "library.json"
+    private let sourcesKey = "pocketPackageSources"
 
-    init() { load() }
+    init() {
+        load()
+        loadSources()
+    }
 
     private var folderURL: URL {
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -410,17 +714,58 @@ final class APKLibraryStore: ObservableObject {
 
     private var indexURL: URL { folderURL.appendingPathComponent(indexName) }
 
+    func fileURL(for app: APKApp) -> URL {
+        folderURL.appendingPathComponent(app.storedFilename)
+    }
+
+    func filteredSources(_ query: String) -> [PackageSource] {
+        guard !query.isEmpty else { return sources }
+        return sources.filter {
+            $0.name.localizedCaseInsensitiveContains(query) || $0.url.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    func addSource(name: String, url rawURL: String) throws {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              url.host != nil else {
+            throw LibraryError.invalidSourceURL
+        }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sources.contains(where: { $0.url.caseInsensitiveCompare(url.absoluteString) == .orderedSame }) else {
+            throw LibraryError.duplicateSource
+        }
+        sources.insert(PackageSource(id: UUID(), name: cleanName, url: url.absoluteString), at: 0)
+        saveSources()
+    }
+
+    func removeSource(_ source: PackageSource) {
+        sources.removeAll { $0.id == source.id }
+        saveSources()
+    }
+
     func importFiles(_ urls: [URL], mode: APKInstallMode) {
         do {
             try fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
+            var added = 0
+            var duplicates = 0
+
             for source in urls {
-                let hasAccess = source.startAccessingSecurityScopedResource()
-                defer { if hasAccess { source.stopAccessingSecurityScopedResource() } }
+                let access = source.startAccessingSecurityScopedResource()
+                defer { if access { source.stopAccessingSecurityScopedResource() } }
 
                 let ext = source.pathExtension.lowercased()
                 guard ["apk", "xapk", "apkm", "apks"].contains(ext) else {
-                    throw ImportError.unsupportedFile(source.lastPathComponent)
+                    throw LibraryError.unsupportedFile(source.lastPathComponent)
                 }
+
+                let digest = try Self.sha256(of: source)
+                if apps.contains(where: { $0.sha256 == digest && $0.sha256 != nil }) {
+                    duplicates += 1
+                    continue
+                }
+
                 let id = UUID()
                 let safeName = source.lastPathComponent.replacingOccurrences(of: "/", with: "_")
                 let storedName = "\(id.uuidString)-\(safeName)"
@@ -435,25 +780,28 @@ final class APKLibraryStore: ObservableObject {
                     fileExtension: ext,
                     byteCount: Int64(values.fileSize ?? 0),
                     mode: mode,
-                    importedAt: Date()
+                    importedAt: Date(),
+                    sha256: digest
                 )
                 apps.insert(app, at: 0)
+                try save()
+                added += 1
             }
-            try save()
+
+            if added == 0 && duplicates > 0 {
+                report("These package files are already saved in your library. No second copy was created.")
+            } else if added > 0 && duplicates > 0 {
+                report("Saved \(added) package(s). Skipped \(duplicates) duplicate file(s).")
+            }
         } catch {
             report(error.localizedDescription)
         }
     }
 
     func remove(_ app: APKApp) {
-        let url = folderURL.appendingPathComponent(app.storedFilename)
-        try? fileManager.removeItem(at: url)
+        try? fileManager.removeItem(at: fileURL(for: app))
         apps.removeAll { $0.id == app.id }
         do { try save() } catch { report(error.localizedDescription) }
-    }
-
-    func fileURL(for app: APKApp) -> URL {
-        folderURL.appendingPathComponent(app.storedFilename)
     }
 
     func report(_ message: String) {
@@ -473,12 +821,129 @@ final class APKLibraryStore: ObservableObject {
         try encoder.encode(apps).write(to: indexURL, options: .atomic)
     }
 
-    private enum ImportError: LocalizedError {
+    private func loadSources() {
+        guard let data = UserDefaults.standard.data(forKey: sourcesKey),
+              let decoded = try? JSONDecoder().decode([PackageSource].self, from: data) else { return }
+        sources = decoded
+    }
+
+    private func saveSources() {
+        guard let data = try? JSONEncoder().encode(sources) else { return }
+        UserDefaults.standard.set(data, forKey: sourcesKey)
+    }
+
+    private static func sha256(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private enum LibraryError: LocalizedError {
         case unsupportedFile(String)
+        case invalidSourceURL
+        case duplicateSource
+
         var errorDescription: String? {
             switch self {
             case .unsupportedFile(let name):
                 return "Unsupported package: \(name). Choose APK, XAPK, APKM or APKS."
+            case .invalidSourceURL:
+                return "Enter a valid HTTP or HTTPS source URL."
+            case .duplicateSource:
+                return "That source URL is already saved."
+            }
+        }
+    }
+}
+
+@MainActor
+final class SigningIdentityStore: ObservableObject {
+    @Published private(set) var hasIdentity = false
+    @Published private(set) var identitySummary: String?
+
+    private let service = "com.princexd.pocketemulator.signing-identity"
+    private let account = "imported-pkcs12"
+
+    init() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: false
+        ]
+        hasIdentity = SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+        identitySummary = UserDefaults.standard.string(forKey: "pocketSigningIdentitySummary")
+    }
+
+    func importIdentity(data: Data, password: String) throws {
+        var imported: CFArray?
+        let options = [kSecImportExportPassphrase as String: password] as CFDictionary
+        let status = SecPKCS12Import(data as CFData, options, &imported)
+        guard status == errSecSuccess,
+              let items = imported as? [[String: Any]],
+              let first = items.first,
+              let identity = first[kSecImportItemIdentity as String] as? SecIdentity else {
+            throw CertificateError.invalidOrWrongPassword(status)
+        }
+
+        var certificate: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
+              let certificate else {
+            throw CertificateError.certificateMissing
+        }
+        let summary = SecCertificateCopySubjectSummary(certificate) as String? ?? "Imported signing identity"
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let saveStatus = SecItemAdd(add as CFDictionary, nil)
+        guard saveStatus == errSecSuccess else {
+            throw CertificateError.keychainFailure(saveStatus)
+        }
+
+        identitySummary = summary
+        UserDefaults.standard.set(summary, forKey: "pocketSigningIdentitySummary")
+        hasIdentity = true
+    }
+
+    func removeIdentity() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        UserDefaults.standard.removeObject(forKey: "pocketSigningIdentitySummary")
+        identitySummary = nil
+        hasIdentity = false
+    }
+
+    private enum CertificateError: LocalizedError {
+        case invalidOrWrongPassword(OSStatus)
+        case certificateMissing
+        case keychainFailure(OSStatus)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidOrWrongPassword(let status):
+                return "The .p12 file could not be validated. Check that it is a PKCS#12 signing identity and that the password is correct. (Security status: \(status))"
+            case .certificateMissing:
+                return "The imported .p12 file does not contain a usable signing certificate."
+            case .keychainFailure(let status):
+                return "The signing identity could not be saved to Keychain. (Security status: \(status))"
             }
         }
     }
