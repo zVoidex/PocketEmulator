@@ -1,3 +1,7 @@
 [submodule "Vendor/QEMU/source"]
 	path = Vendor/QEMU/source
 	url = https://github.com/utmapp/qemu.git
+
+[submodule "Vendor/Husk/source"]
+	path = Vendor/Husk/source
+	url = https://github.com/Leviidev/Husk.git
