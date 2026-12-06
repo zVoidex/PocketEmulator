@@ -27,4 +27,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.princexd.pocketemulator
         PRODUCT_NAME: "Pocket Emulator"
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        INFOPLIST_KEY_UIRequiresFullScreen: NO
+        INFOPLIST_KEY_UIApplicationSupportsMultipleScenes: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
