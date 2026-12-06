@@ -24,7 +24,6 @@ struct ContentView: View {
     @State private var certificatePassword = ""
     @State private var newSourceName = ""
     @State private var newSourceURL = ""
-    @State private var helpPresented = false
     @State private var alertTitle = ""
     @State private var alertMessage = ""
     @State private var showingAlert = false
@@ -94,15 +93,12 @@ struct ContentView: View {
             } message: {
                 Text(alertMessage)
             }
-            .alert("Import issue", isPresented: $library.showingError) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text(library.errorMessage)
-            }
-            .alert("Help", isPresented: $helpPresented) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text("Pocket Emulator keeps imported Android packages on this iPad so you do not need to download or import them again. Package execution is not yet available. A .p12 signing identity is for app signing; it does not itself enable JIT.")
+            .onChange(of: library.showingError) { shouldShow in
+                guard shouldShow else { return }
+                alertTitle = "Pocket Emulator"
+                alertMessage = library.errorMessage
+                showingAlert = true
+                library.clearError()
             }
         }
     }
@@ -115,7 +111,11 @@ struct ContentView: View {
                     else { showingAddApp = true }
                 }
                 headerDivider
-                headerButton("questionmark") { helpPresented = true }
+                headerButton("questionmark") {
+                    alertTitle = "Pocket Emulator Help"
+                    alertMessage = "Imported Android packages are copied into this iPad's private app storage and saved in the library, so you do not need to download or import the same package again. Android execution is not connected yet. A .p12 signing identity is for app signing; it does not itself enable JIT."
+                    showingAlert = true
+                }
             }
             .padding(5)
             .background(Color(white: 0.13), in: Capsule())
@@ -814,6 +814,10 @@ final class APKLibraryStore: ObservableObject {
     func report(_ message: String) {
         errorMessage = message
         showingError = true
+    }
+
+    func clearError() {
+        showingError = false
     }
 
     private func load() {
