@@ -1,4 +1,4 @@
-name: Build Pocket Emulator and Pocket Linux
+name: Build Pocket Emulator
 
 on:
   push:
@@ -13,193 +13,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-linux:
-    name: Build and boot-test Pocket Linux ARM64
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Buildroot and QEMU test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential bc bison flex libssl-dev libncurses-dev libelf-dev \
-            rsync cpio unzip file wget git python3 qemu-system-arm
-
-      - name: Checkout Buildroot
-        id: buildroot
-        run: |
-          git clone --depth 1 https://github.com/buildroot/buildroot.git "$RUNNER_TEMP/buildroot"
-          echo "commit=$(git -C "$RUNNER_TEMP/buildroot" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Buildroot downloads
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/buildroot/dl
-          key: pocket-buildroot-dl-${{ runner.os }}-${{ steps.buildroot.outputs.commit }}
-          restore-keys: |
-            pocket-buildroot-dl-${{ runner.os }}-
-
-      - name: Cache Buildroot compiled output
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/buildroot/output
-          key: pocket-buildroot-output-${{ runner.os }}-${{ steps.buildroot.outputs.commit }}-${{ hashFiles('linux/desktop.fragment', 'linux/rootfs-overlay/**') }}
-
-      - name: Build Pocket Linux
-        run: |
-          cd "$RUNNER_TEMP/buildroot"
-          make qemu_aarch64_virt_defconfig
-          mkdir -p board/pocket/rootfs-overlay
-          cp -R "$GITHUB_WORKSPACE/linux/rootfs-overlay/." board/pocket/rootfs-overlay/
-          sed -i '/^BR2_ROOTFS_OVERLAY=/d' .config
-          echo 'BR2_ROOTFS_OVERLAY="board/pocket/rootfs-overlay"' >> .config
-          cat >> .config <<EOF
-          BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_EUDEV=y
-          BR2_ENABLE_LOCALE=y
-          BR2_PACKAGE_XORG7=y
-          BR2_PACKAGE_XSERVER_XORG_SERVER=y
-          BR2_PACKAGE_XSERVER_XORG_SERVER_MODULAR=y
-          BR2_PACKAGE_XAPP_XINIT=y
-          BR2_PACKAGE_XDRIVER_XF86_INPUT_EVDEV=y
-          BR2_PACKAGE_MATCHBOX=y
-          BR2_PACKAGE_MATCHBOX_DESKTOP=y
-          BR2_PACKAGE_MATCHBOX_PANEL=y
-          BR2_PACKAGE_XTERM=y
-          BR2_PACKAGE_XAPP_XCLOCK=y
-          BR2_PACKAGE_XAPP_XCALC=y
-          BR2_PACKAGE_XAPP_XSETROOT=y
-          BR2_PACKAGE_MC=y
-          BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$GITHUB_WORKSPACE/linux/desktop.fragment"
-          EOF
-          make olddefconfig
-          make -j"$(nproc)"
-          test -s output/images/Image
-          test -s output/images/rootfs.ext4
-          grep -q "CONFIG_DRM_VIRTIO_GPU=y" output/build/linux-*/.config
-          grep -q "CONFIG_VIRTIO_INPUT=y" output/build/linux-*/.config
-          mkdir -p "$GITHUB_WORKSPACE/dist/PocketLinux"
-          cp output/images/Image "$GITHUB_WORKSPACE/dist/PocketLinux/Image"
-          cp output/images/rootfs.ext4 "$GITHUB_WORKSPACE/dist/PocketLinux/rootfs.ext4"
-          cat > "$GITHUB_WORKSPACE/dist/PocketLinux/README.txt" <<'EOF'
-          Pocket Linux 0.1 — AArch64 QEMU guest
-          Machine: QEMU virt
-          CPU: cortex-a57
-          RAM: 512 MiB
-          Kernel: Image
-          Root filesystem: rootfs.ext4 (virtio block device /dev/vda)
-          Console: ttyAMA0
-          Desktop: X.Org with Matchbox window manager, desktop and panel
-          Applications: XTerm, Midnight Commander, XCalc and XClock
-          Display: virtio-gpu-pci over local QEMU VNC
-          This is a QEMU guest disk, not a bootable ISO.
-          EOF
-
-      - name: Boot-test Linux kernel and VNC graphics
-        run: |
-          set -euo pipefail
-          qemu-system-aarch64 \
-            -machine virt -cpu cortex-a57 -smp 2 -m 768M \
-            -kernel dist/PocketLinux/Image \
-            -drive if=none,file=dist/PocketLinux/rootfs.ext4,format=raw,id=pocketdisk \
-            -device virtio-blk-device,drive=pocketdisk \
-            -device virtio-gpu-pci \
-            -device virtio-keyboard-pci \
-            -device virtio-mouse-pci \
-            -append "console=ttyAMA0 root=/dev/vda rw rootwait" \
-            -display none -vnc 127.0.0.1:5,share=force-shared \
-            -monitor none -serial stdio -no-reboot \
-            > "$RUNNER_TEMP/pocket-linux-boot.log" 2>&1 &
-          QEMU_PID=$!
-          cleanup() { kill "$QEMU_PID" 2>/dev/null || true; wait "$QEMU_PID" 2>/dev/null || true; }
-          trap cleanup EXIT
-          # Wait until X has actually launched and called the desktop session.
-          BOOT_READY=0
-          for attempt in $(seq 1 300); do
-            if grep -q "Linux version" "$RUNNER_TEMP/pocket-linux-boot.log" && \
-               grep -q "Pocket Linux X session started" "$RUNNER_TEMP/pocket-linux-boot.log"; then
-              BOOT_READY=1
-              break
-            fi
-            if ! kill -0 "$QEMU_PID" 2>/dev/null; then break; fi
-            sleep 1
-          done
-          if [ "$BOOT_READY" -ne 1 ]; then
-            cat "$RUNNER_TEMP/pocket-linux-boot.log"
-            echo "Pocket Linux did not start its X desktop session."
-            exit 1
-          fi
-          echo "Pocket Linux kernel and X session startup verified."
-
-          # Complete RFB 3.8 security and ServerInit negotiation, not just TCP connect.
-          python3 - <<'PY'
-          import socket, struct
-          def recv_exact(sock, size):
-              data = bytearray()
-              while len(data) < size:
-                  chunk = sock.recv(size - len(data))
-                  if not chunk:
-                      raise SystemExit("VNC server closed during RFB negotiation")
-                  data.extend(chunk)
-              return bytes(data)
-          with socket.create_connection(("127.0.0.1", 5905), timeout=5) as s:
-              s.settimeout(5)
-              version = recv_exact(s, 12)
-              if not version.startswith(b"RFB "):
-                  raise SystemExit(f"Invalid VNC server greeting: {version!r}")
-              s.sendall(b"RFB 003.008\n")
-              count = recv_exact(s, 1)[0]
-              if count == 0:
-                  raise SystemExit("VNC server offered no security types")
-              types = recv_exact(s, count)
-              if 1 not in types:
-                  raise SystemExit(f"VNC no-auth mode unavailable: {types!r}")
-              s.sendall(b"\x01")
-              if struct.unpack(">I", recv_exact(s, 4))[0] != 0:
-                  raise SystemExit("VNC security negotiation failed")
-              s.sendall(b"\x01")
-              header = recv_exact(s, 24)
-              width, height = struct.unpack(">HH", header[:4])
-              name_length = struct.unpack(">I", header[20:24])[0]
-              if not width or not height or name_length > 4096:
-                  raise SystemExit("VNC returned invalid framebuffer metadata")
-              recv_exact(s, name_length)
-              print(f"QEMU RFB framebuffer verified: {width}x{height}")
-          PY
-
-      - name: Package Pocket Linux guest
-        run: |
-          cd dist
-          tar -czf "$GITHUB_WORKSPACE/PocketLinux-ARM64.tar.gz" PocketLinux
-
-      - name: Upload Pocket Linux guest
-        uses: actions/upload-artifact@v4
-        with:
-          name: pocket-linux-arm64-guest
-          path: PocketLinux-ARM64.tar.gz
-          if-no-files-found: error
-          retention-days: 14
-
   build-ios:
-    name: Build native SwiftUI app with QEMU TCI
-    needs: [build-linux]
+    name: Build native iPad app with QEMU TCI
     runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download Pocket Linux guest
-        uses: actions/download-artifact@v4
-        with:
-          name: pocket-linux-arm64-guest
-          path: "$RUNNER_TEMP/pocket-linux"
-
-      - name: Install guest resources
-        run: |
-          mkdir -p PocketEmulator/Resources
-          tar -xzf "$RUNNER_TEMP/pocket-linux/PocketLinux-ARM64.tar.gz" -C PocketEmulator/Resources
-          test -s PocketEmulator/Resources/PocketLinux/Image
-          test -s PocketEmulator/Resources/PocketLinux/rootfs.ext4
+      - name: Prepare app resources directory
+        run: mkdir -p PocketEmulator/Resources
 
       - name: Cache QEMU iOS TCI runtime distribution
         id: qemu-runtime-cache
@@ -279,19 +101,13 @@ jobs:
 
   publish-release:
     name: Publish rolling release
-    needs: [build-linux, build-ios]
+    needs: [build-ios]
     runs-on: ubuntu-24.04
     steps:
       - name: Download IPA
         uses: actions/download-artifact@v4
         with:
           name: pocket-emulator-unsigned-ipa
-          path: dist
-
-      - name: Download Pocket Linux guest
-        uses: actions/download-artifact@v4
-        with:
-          name: pocket-linux-arm64-guest
           path: dist
 
       - name: Replace rolling release with latest build
@@ -305,8 +121,7 @@ jobs:
           fi
           gh release create "$TAG" \
             dist/PocketEmulator.ipa \
-            dist/PocketLinux-ARM64.tar.gz \
             --target "$GITHUB_SHA" \
             --title "Pocket Emulator — Latest" \
-            --notes "Latest successful main build. Native unsigned SwiftUI IPA with the QEMU ARM64 TCI engine and Pocket Linux ARM64 guest. The previous rolling release and IPA are replaced on each successful build."
+            --notes "Latest successful main build. Unsigned SwiftUI iPad IPA with the QEMU ARM64 TCI runtime. Android guest boot and APK execution are still under development."
           gh release view "$TAG" --json url,assets
