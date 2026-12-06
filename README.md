@@ -1,34 +1,46 @@
 # Pocket Emulator
 
-Pocket Emulator is an iPad-first project for managing Android application packages and, eventually, running them through two local execution paths.
+Pocket Emulator is an iPad-first Android package library and an in-progress local Android compatibility project.
 
-## Current status
+## Current app features
 
-Implemented:
-- Native SwiftUI navigation with Home, Library, Android and Settings sections.
-- Local import and persistent storage for APK, XAPK, APKM and APKS files.
-- Search, delete and export of imported packages.
-- Separate import choices for the planned Translation Layer and Android VM paths.
+- Reference-inspired dark iPad UI with **Sources**, **Apps** and **Settings** tabs (no Tweaks tab).
+- My Apps screen with package cards, Run action, search, sorting, export and delete.
+- Import APK, XAPK, APKM and APKS files from Files.
+- Imported packages are copied to persistent app storage and indexed automatically.
+- SHA-256 duplicate detection prevents creating a second copy of the same package.
+- Existing library entries are migrated by hashing their stored package files on first launch after the update.
+- Source URLs can be saved, searched, opened and removed.
+- iPad multitasking configuration with multiple-window support.
+- PKCS#12 (.p12) signing identity validation and Keychain storage. The certificate password is used for validation and is not persisted.
 
-Not implemented yet:
-- The Translation Layer does not execute Android applications.
-- The Android VM does not yet boot an Android guest image or install/run APKs.
-- JIT-less compatibility for Android apps has not been achieved or verified.
-- A .p12 signing certificate is not an Android runtime and does not make APKs executable on iPadOS.
+## Important execution status
 
-The app intentionally labels imported packages as stored rather than runnable until an execution backend is implemented and tested.
+**Android application execution is not implemented yet.** The Run button reports that the execution backend is not connected. Importing and saving an APK does not make it executable on iPadOS.
 
-## Architecture direction
+The Android VM still needs:
+- A compatible ARM64 Android kernel and boot/system/vendor images.
+- A persistent writable userdata disk.
+- QEMU integration with a compatible Android machine configuration.
+- Graphics, input, audio and lifecycle integration.
+- Package installation and runtime launch integration.
+- Performance and compatibility tests on physical iPad hardware.
 
-### Translation Layer
-A future compatibility/runtime layer intended to run a limited, explicitly supported set of Android games without booting a full Android guest. This requires substantial runtime and API compatibility engineering; APK import alone cannot provide it.
+The proposed Translation Layer is also not implemented. The current Sources screen stores URLs; it does not yet parse repository feeds or install packages from them.
 
-### Android virtual machine
-A future ARM64 Android guest running under the QEMU TCI interpreter once the runtime and guest images are integrated. This requires a compatible Android kernel, boot image, system/vendor images, writable userdata storage, graphics/input integration and device-specific performance testing. The existing QEMU bridge is retained as reusable infrastructure; the previous Pocket Linux guest is no longer the product target.
+## JIT and certificates
+
+A .p12 file is a PKCS#12 signing identity. The app validates the identity and stores the original file in the iOS Keychain with device-only accessibility. The password is not stored.
+
+**A signing certificate alone does not grant a JIT entitlement or activate JIT.** JIT activation is a separate device authorization/developer workflow. Pocket Emulator currently reports JIT as not activated and does not claim that certificate import enables it.
+
+## Multitasking
+
+The iOS target is configured not to require full screen and declares multiple-scene support. iPadOS controls Split View and Slide Over placement. The app also exposes an option to open another Pocket Emulator window.
 
 ## Build
 
-The iOS project is generated with XcodeGen:
+The Xcode project is generated with XcodeGen:
 
 ```sh
 brew install xcodegen
@@ -36,19 +48,12 @@ xcodegen generate
 xcodebuild -project PocketEmulator.xcodeproj -scheme PocketEmulator -sdk iphoneos -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
-The GitHub Actions workflow builds an unsigned iOS IPA. The QEMU bridge is retained in source, but no Android guest image or execution backend is bundled yet. The resulting IPA must be signed through a legitimate iOS app installation workflow before it can be installed on a stock iPad.
-
-## Device target and limitations
-
-- Initial target: iPad, including the 9th-generation A13 device.
-- The planned QEMU TCI path is interpreted and slower than JIT or hardware-assisted virtualization.
-- No cloud GPU or paid server is required by the intended local architecture.
-- Actual Android boot performance and app compatibility are not claimed until tested on physical iPad hardware.
-- A signing certificate is for iOS app signing; it is not a substitute for an Android runtime or a JIT entitlement.
+GitHub Actions builds an unsigned iOS IPA. It must be signed through a legitimate iOS app installation workflow before installation on a stock iPad.
 
 ## Repository layout
 
-- `PocketEmulator/`: SwiftUI app, local package library and retained QEMU bridge.
-- `Scripts/collect-qemu-frameworks.sh`: retained tooling for a future QEMU runtime integration.
-- `.github/workflows/release.yml`: builds and publishes an unsigned iOS IPA.
-- Legacy Pocket Linux guest boot UI and build pipeline have been retired. The remaining QEMU bridge is retained as reusable infrastructure for the Android VM backend.
+- `PocketEmulator/ContentView.swift`: UI, package library, source list and certificate settings.
+- `PocketEmulator/PocketEmulatorApp.swift`: multi-window SwiftUI scene.
+- `PocketEmulator/QEMUBridge.c` and `QEMUBridge.h`: retained QEMU bridge infrastructure for future Android integration.
+- `project.yml`: XcodeGen configuration, iPad multitasking and deployment target.
+- `.github/workflows/release.yml`: iOS build and unsigned IPA release.
