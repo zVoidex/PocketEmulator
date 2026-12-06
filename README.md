@@ -24,7 +24,7 @@ The app intentionally labels imported packages as stored rather than runnable un
 A future compatibility/runtime layer intended to run a limited, explicitly supported set of Android games without booting a full Android guest. This requires substantial runtime and API compatibility engineering; APK import alone cannot provide it.
 
 ### Android virtual machine
-A future ARM64 Android guest running under the bundled QEMU TCI interpreter. This requires a compatible Android kernel, boot image, system/vendor images, writable userdata storage, graphics/input integration and device-specific performance testing. The existing QEMU bridge is retained as reusable infrastructure; the previous Pocket Linux guest is no longer the product target.
+A future ARM64 Android guest running under the QEMU TCI interpreter once the runtime and guest images are integrated. This requires a compatible Android kernel, boot image, system/vendor images, writable userdata storage, graphics/input integration and device-specific performance testing. The existing QEMU bridge is retained as reusable infrastructure; the previous Pocket Linux guest is no longer the product target.
 
 ## Build
 
@@ -41,14 +41,14 @@ The GitHub Actions workflow builds an unsigned iOS IPA. The QEMU bridge is retai
 ## Device target and limitations
 
 - Initial target: iPad, including the 9th-generation A13 device.
-- QEMU TCI is interpreted and slower than JIT or hardware-assisted virtualization.
+- The planned QEMU TCI path is interpreted and slower than JIT or hardware-assisted virtualization.
 - No cloud GPU or paid server is required by the intended local architecture.
 - Actual Android boot performance and app compatibility are not claimed until tested on physical iPad hardware.
 - A signing certificate is for iOS app signing; it is not a substitute for an Android runtime or a JIT entitlement.
 
 ## Repository layout
 
-- `PocketEmulator/`: SwiftUI app, package library, QEMU bridge and display support.
-- `Scripts/collect-qemu-frameworks.sh`: collects the QEMU TCI framework and linked dependencies.
+- `PocketEmulator/`: SwiftUI app, local package library and retained QEMU bridge.
+- `Scripts/collect-qemu-frameworks.sh`: retained tooling for a future QEMU runtime integration.
 - `.github/workflows/release.yml`: builds and publishes an unsigned iOS IPA.
 - Legacy Pocket Linux guest boot UI and build pipeline have been retired. The remaining QEMU bridge is retained as reusable infrastructure for the Android VM backend.
